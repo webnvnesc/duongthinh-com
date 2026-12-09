@@ -56,14 +56,15 @@ if not isinstance(instance, dict):
     sys.exit("FAIL raw widget instance unavailable")
 
 old_text = str(instance.get("text", ""))
-if "0934 025 150" not in old_text or "www.duongthinh.com" not in old_text:
-    sys.exit("FAIL baseline changed; no write performed")
-
-new_text = old_text.replace("0934 025 150", "0332 958 546")
-new_text = new_text.replace("www.duongthinh.com", "https://duongthinhinterior.vn")
-css = "<style>.copyright-footer{display:none!important;}</style>"
-if ".copyright-footer" not in new_text:
-    new_text += "\r\n\r\n" + css
+target = "TuyenDung@DuongThinhHouse.vn"
+if target not in old_text:
+    print("INFO target email already absent")
+    new_text = old_text
+else:
+    new_text = old_text.replace("\r\n\r\n" + target, "")
+    new_text = new_text.replace("\n\n" + target, "")
+    new_text = new_text.replace(target, "")
+    new_text = re.sub(r"\n{3,}", "\n\n", new_text)
 
 new_instance = dict(instance)
 new_instance["text"] = new_text
@@ -79,27 +80,31 @@ if status != 200:
 
 saved = ((json.loads(response).get("instance") or {}).get("raw") or {}).get("text", "")
 rest_checks = {
-    "new_hotline": "0332 958 546" in saved,
-    "new_website": "https://duongthinhinterior.vn" in saved,
-    "old_hotline_removed": "0934 025 150" not in saved,
-    "old_website_removed": "www.duongthinh.com" not in saved,
-    "copyright_hide_css": ".copyright-footer{display:none!important;}" in saved,
+    "primary_email_kept": "noithatduongthinh@gmail.com" in saved,
+    "recruitment_email_removed": target not in saved,
+    "hotline_kept": "0332 958 546" in saved,
+    "website_kept": "https://duongthinhinterior.vn" in saved,
+    "copyright_hide_css_kept": ".copyright-footer{display:none!important;}" in saved,
 }
 print("REST_VERIFY", rest_checks)
 if not all(rest_checks.values()):
     sys.exit("FAIL REST verification")
 
 status, url, home = req("/", timeout=20)
+m = re.search(r'(?is)<footer\\b[^>]*id=["\\']footer["\\'][^>]*>(.*?)</footer>', home)
+if not m:
+    sys.exit("FAIL footer not found")
+footer = m.group(0)
 live_checks = {
-    "new_hotline": "0332 958 546" in home,
-    "new_website": "https://duongthinhinterior.vn" in home,
-    "old_hotline_removed": "0934 025 150" not in home,
-    "old_website_removed": "Website: www.duongthinh.com" not in home,
-    "copyright_hide_css": ".copyright-footer{display:none!important;}" in home,
+    "primary_email_kept": "noithatduongthinh@gmail.com" in footer,
+    "recruitment_email_removed": target not in footer,
+    "hotline_kept": "0332 958 546" in footer,
+    "website_kept": "https://duongthinhinterior.vn" in footer,
+    "copyright_hide_css_kept": ".copyright-footer{display:none!important;}" in footer.replace(" ", ""),
 }
 print("PUBLIC_HTTP", status, url)
-print("LIVE_VERIFY", live_checks)
+print("FOOTER_VERIFY", live_checks)
 if status != 200 or not all(live_checks.values()):
     sys.exit("FAIL live verification")
 
-print("SUCCESS footer updated")
+print("SUCCESS recruitment email removed")

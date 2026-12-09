@@ -1,0 +1,94 @@
+name: Diagnose footer on duongthinhinterior.vn
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - ".github/workflows/footer-interior-diagnostics.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose-footer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    env:
+      WP_ADMIN_USERNAME: ${{ secrets.WP_ADMIN_USERNAME }}
+      WP_ADMIN_PASSWORD: ${{ secrets.WP_ADMIN_PASSWORD }}
+    steps:
+      - name: Inspect correct WordPress footer source read-only
+        shell: bash
+        run: |
+          python3 -m pip install --quiet beautifulsoup4
+          python3 - <<'PY'
+          import http.cookiejar, json, os, re, ssl, sys, urllib.error, urllib.parse, urllib.request
+          from bs4 import BeautifulSoup
+          BASE="https://duongthinhinterior.vn"
+          jar=http.cookiejar.CookieJar()
+          opener=urllib.request.build_opener(
+              urllib.request.HTTPCookieProcessor(jar),
+              urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+          def req(path,data=None,method="GET",nonce=None,limit=6000000):
+              h={"User-Agent":"Mozilla/5.0 (FooterInteriorDiagnostic/1.0)","Accept":"application/json,text/html,*/*"}
+              if nonce:h["X-WP-Nonce"]=nonce
+              if data is not None:h["Content-Type"]="application/x-www-form-urlencoded"
+              r=urllib.request.Request(BASE+path,data=data,headers=h,method=method)
+              try:
+                  with opener.open(r,timeout=25) as x:return x.status,x.url,x.read(limit).decode("utf-8","replace")
+              except urllib.error.HTTPError as e:return e.code,e.url,e.read(min(limit,500000)).decode("utf-8","replace")
+          def clean(s):
+              return re.sub(r"\s+"," ",BeautifulSoup(str(s or ""),"html.parser").get_text(" ",strip=True)).strip()
+          st,url,html=req("/")
+          print("PUBLIC",st,url)
+          soup=BeautifulSoup(html,"html.parser")
+          footer=soup.find("footer")
+          if footer:
+              print("FOOTER_TEXT",clean(footer)[:12000])
+              print("FOOTER_HTML",str(footer)[:35000])
+          req("/wp-login.php")
+          form=urllib.parse.urlencode({"log":os.environ["WP_ADMIN_USERNAME"],"pwd":os.environ["WP_ADMIN_PASSWORD"],
+            "wp-submit":"Log In","redirect_to":BASE+"/wp-admin/","testcookie":"1"}).encode()
+          req("/wp-login.php",form,"POST")
+          if not any(c.name.startswith(("wordpress_logged_in_","wordpress_sec_")) for c in jar):sys.exit("FAIL login")
+          st,_,nonce=req("/wp-admin/admin-ajax.php?action=rest-nonce")
+          nonce=nonce.strip()
+          if st!=200 or not re.fullmatch(r"[0-9a-f]{8,12}",nonce):sys.exit("FAIL nonce")
+          st,_,raw=req("/wp-json/wp/v2/users/me?context=edit",nonce=nonce)
+          me=json.loads(raw)
+          print("ME_ROLE",me.get("roles"))
+          print("ME_CAPS",{k:(me.get("capabilities") or {}).get(k) for k in ["manage_options","edit_theme_options","edit_pages","edit_posts"]})
+          st,_,raw=req("/wp-json/aam/v2/roles",nonce=nonce)
+          roles=json.loads(raw) if st==200 else []
+          role=[r for r in roles if str(r.get("name","")).strip().upper()=="DUONG THINH"]
+          if role:
+              slug=role[0]["slug"]; q=urllib.parse.urlencode({"access_level":"role","role_id":slug})
+              st,_,raw=req("/wp-json/aam/v2/backend-menu?"+q,nonce=nonce)
+              rows=json.loads(raw) if st==200 else []
+              flat=[x for row in rows for x in [row]+(row.get("children") or [])]
+              by={x.get("slug"):x for x in flat}
+              for key in ["menu/themes.php","themes.php","widgets.php","nav-menus.php","customize.php","menu/flatsome-panel","flatsome-panel","optionsframework","menu/edit.php?post_type=blocks","edit.php?post_type=blocks"]:
+                  x=by.get(key); print("AAM",key,"restricted",x.get("is_restricted") if x else None,"id",x.get("id") if x else None)
+          st,_,raw=req("/wp-json/",nonce=nonce)
+          idx=json.loads(raw) if st==200 else {}
+          print("ROUTES",[r for r in idx.get("routes",{}) if any(k in r.lower() for k in ["/widgets","/sidebars","/blocks","ux","flatsome"])][:200])
+          needles=["0934 025 150","0332 958 546","www.duongthinh.com","duongthinhinterior.vn","copyright 2026","design decor","global city"]
+          for ep in ["/wp-json/wp/v2/widgets?context=edit&per_page=100","/wp-json/wp/v2/sidebars?context=edit","/wp-json/wp/v2/blocks?context=edit&per_page=100","/wp-json/wp/v2/pages?context=edit&per_page=100"]:
+              st,_,raw=req(ep,nonce=nonce,limit=10000000)
+              print("EP",ep,"HTTP",st,"LEN",len(raw))
+              if st==200:
+                  low=raw.lower()
+                  for n in needles:
+                      if n.lower() in low:
+                          print("MATCH",ep,n)
+                          try:
+                              obj=json.loads(raw); rows=obj if isinstance(obj,list) else [obj]
+                              for row in rows:
+                                  s=json.dumps(row,ensure_ascii=False)
+                                  if n.lower() in s.lower(): print("ROW",json.dumps(row,ensure_ascii=False)[:25000])
+                          except Exception: pass
+          for path in ["/wp-admin/themes.php","/wp-admin/widgets.php","/wp-admin/customize.php","/wp-admin/admin.php?page=flatsome-panel","/wp-admin/admin.php?page=optionsframework","/wp-admin/edit.php?post_type=blocks"]:
+              st,u,b=req(path)
+              print("ADMIN",path,st,urllib.parse.urlparse(u).path,"DENIED",("The access is denied" in b or "Access Denied" in b))
+          PY

@@ -26,3 +26,5 @@ for pattern in ["VP làm việc:", "Hotline:", "Website:", "copyright-footer"]:
 if not all(checks.values()):
     sys.exit("FAIL footer verification")
 print("SUCCESS footer verification")
+
+# Trigger live verification after workflow registration.

@@ -28,3 +28,4 @@ if not all(checks.values()):
 print("SUCCESS footer verification")
 
 # Trigger live verification after workflow registration.
+# Verify workflow is active.

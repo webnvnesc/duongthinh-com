@@ -1,10 +1,6 @@
 name: Apply footer production update
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "scripts/update_footer.py"
   workflow_dispatch:
 
 permissions:

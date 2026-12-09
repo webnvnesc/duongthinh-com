@@ -66,6 +66,13 @@ else:
     new_text = new_text.replace(target, "")
     new_text = re.sub(r"\n{3,}", "\n\n", new_text)
 
+old_css = "<style>.copyright-footer{display:none!important;}</style>"
+new_css = "<style>.absolute-footer{display:none!important;}</style>"
+if old_css in new_text:
+    new_text = new_text.replace(old_css, new_css)
+elif new_css not in new_text:
+    new_text += "\r\n\r\n" + new_css
+
 new_instance = dict(instance)
 new_instance["text"] = new_text
 status, _, response = req(
@@ -84,14 +91,15 @@ rest_checks = {
     "recruitment_email_removed": target not in saved,
     "hotline_kept": "0332 958 546" in saved,
     "website_kept": "https://duongthinhinterior.vn" in saved,
-    "copyright_hide_css_kept": ".copyright-footer{display:none!important;}" in saved,
+    "absolute_footer_hidden": ".absolute-footer{display:none!important;}" in saved,
+    "old_copyright_rule_removed": ".copyright-footer{display:none!important;}" not in saved,
 }
 print("REST_VERIFY", rest_checks)
 if not all(rest_checks.values()):
     sys.exit("FAIL REST verification")
 
 status, url, home = req("/", timeout=20)
-m = re.search(r"(?is)<footer\\b[^>]*id=[\\\"']footer[\\\"'][^>]*>(.*?)</footer>", home)
+m = re.search(r'(?is)<footer\b[^>]*id=["\']footer["\'][^>]*>(.*?)</footer>', home)
 if not m:
     sys.exit("FAIL footer not found")
 footer = m.group(0)
@@ -100,11 +108,13 @@ live_checks = {
     "recruitment_email_removed": target not in footer,
     "hotline_kept": "0332 958 546" in footer,
     "website_kept": "https://duongthinhinterior.vn" in footer,
-    "copyright_hide_css_kept": ".copyright-footer{display:none!important;}" in footer.replace(" ", ""),
+    "absolute_footer_hidden": ".absolute-footer{display:none!important;}" in footer.replace(" ", ""),
+    "old_copyright_rule_removed": ".copyright-footer{display:none!important;}" not in footer.replace(" ", ""),
+    "copyright_text_preserved": "Copyright 2026" in footer and "Đường Thịnh Design Decor" in footer,
 }
 print("PUBLIC_HTTP", status, url)
 print("FOOTER_VERIFY", live_checks)
 if status != 200 or not all(live_checks.values()):
     sys.exit("FAIL live verification")
 
-print("SUCCESS recruitment email removed")
+print("SUCCESS absolute footer hidden with single reversible rule")

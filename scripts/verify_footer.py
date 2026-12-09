@@ -16,12 +16,14 @@ checks = {
     "old_hotline_absent": "0934 025 150" not in footer,
     "new_website": "https://duongthinhinterior.vn" in footer,
     "old_website_absent": "www.duongthinh.com" not in footer,
-    "copyright_hidden_css": ".copyright-footer{display:none!important;}" in footer.replace(" ",""),
+    "absolute_footer_hidden": ".absolute-footer{display:none!important;}" in footer.replace(" ",""),
+    "old_copyright_rule_removed": ".copyright-footer{display:none!important;}" not in footer.replace(" ",""),
+    "copyright_text_preserved": "Copyright 2026" in footer and "Đường Thịnh Design Decor" in footer,
     "primary_email_kept": "noithatduongthinh@gmail.com" in footer,
     "recruitment_email_removed": "TuyenDung@DuongThinhHouse.vn" not in footer,
 }
 print("FOOTER_VERIFY", checks)
-for pattern in ["VP làm việc:", "Hotline:", "Website:", "copyright-footer"]:
+for pattern in ["VP làm việc:", "Hotline:", "Website:", "absolute-footer", "Copyright 2026"]:
     i = footer.lower().find(pattern.lower())
     if i >= 0:
         print("SNIPPET", pattern, re.sub(r"\s+"," ",footer[max(0,i-200):i+500])[:800])

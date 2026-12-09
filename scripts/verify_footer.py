@@ -17,6 +17,8 @@ checks = {
     "new_website": "https://duongthinhinterior.vn" in footer,
     "old_website_absent": "www.duongthinh.com" not in footer,
     "copyright_hidden_css": ".copyright-footer{display:none!important;}" in footer.replace(" ",""),
+    "primary_email_kept": "noithatduongthinh@gmail.com" in footer,
+    "recruitment_email_removed": "TuyenDung@DuongThinhHouse.vn" not in footer,
 }
 print("FOOTER_VERIFY", checks)
 for pattern in ["VP làm việc:", "Hotline:", "Website:", "copyright-footer"]:

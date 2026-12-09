@@ -1,0 +1,49 @@
+name: Fast WordPress footer connectivity check
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    env:
+      WP_ADMIN_USERNAME: ${{ secrets.WP_ADMIN_USERNAME }}
+      WP_ADMIN_PASSWORD: ${{ secrets.WP_ADMIN_PASSWORD }}
+    steps:
+      - name: Fast connectivity and auth probe
+        shell: bash
+        run: |
+          set -u
+          echo "DNS:"
+          getent ahosts duongthinhinterior.vn | head -n 4 || true
+          echo "PUBLIC:"
+          curl -L -sS -o /tmp/home.html -w "HTTP=%{http_code} FINAL=%{url_effective} TIME=%{time_total}\n" --connect-timeout 5 --max-time 12 https://duongthinhinterior.vn/ || true
+          grep -Eo 'Hotline:[^<]{0,80}|Website:[^<]{0,120}|Copyright[^<]{0,120}' /tmp/home.html | head -n 20 || true
+          python3 - <<'PY'
+          import os,ssl,http.cookiejar,urllib.request,urllib.parse,urllib.error,re,json
+          B="https://duongthinhinterior.vn"
+          jar=http.cookiejar.CookieJar()
+          op=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar),urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+          def req(path,data=None,nonce=None):
+              h={"User-Agent":"Mozilla/5.0 FastFooterCheck/1.0"}
+              if data is not None:h["Content-Type"]="application/x-www-form-urlencoded"
+              if nonce:h["X-WP-Nonce"]=nonce
+              r=urllib.request.Request(B+path,data=data,headers=h)
+              try:
+                  with op.open(r,timeout=8) as x:return x.status,x.url,x.read(500000).decode("utf-8","replace")
+              except Exception as e:return 0,"",type(e).__name__+":"+str(e)[:150]
+          s,u,b=req("/wp-login.php");print("LOGIN_PAGE",s,u)
+          form=urllib.parse.urlencode({"log":os.environ.get("WP_ADMIN_USERNAME",""),"pwd":os.environ.get("WP_ADMIN_PASSWORD",""),"wp-submit":"Log In","redirect_to":B+"/wp-admin/","testcookie":"1"}).encode()
+          s,u,b=req("/wp-login.php",form);print("LOGIN_POST",s,u,"COOKIE",any(c.name.startswith(("wordpress_logged_in_","wordpress_sec_")) for c in jar))
+          s,u,n=req("/wp-admin/admin-ajax.php?action=rest-nonce");print("NONCE",s,bool(re.fullmatch(r"[0-9a-f]{8,12}",n.strip())))
+          if s==200 and re.fullmatch(r"[0-9a-f]{8,12}",n.strip()):
+              nonce=n.strip()
+              for p in ["/wp-json/wp/v2/users/me?context=edit","/wp-json/aam/v2/roles","/wp-json/wp/v2/widgets?context=edit&per_page=100","/wp-json/wp/v2/sidebars?context=edit"]:
+                  s,u,b=req(p,nonce=nonce)
+                  print("REST",p,s,b[:500].replace("\n"," "))
+          PY

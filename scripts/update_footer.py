@@ -91,7 +91,7 @@ if not all(rest_checks.values()):
     sys.exit("FAIL REST verification")
 
 status, url, home = req("/", timeout=20)
-m = re.search(r'(?is)<footer\\b[^>]*id=["\\']footer["\\'][^>]*>(.*?)</footer>', home)
+m = re.search(r"(?is)<footer\\b[^>]*id=[\\\"']footer[\\\"'][^>]*>(.*?)</footer>", home)
 if not m:
     sys.exit("FAIL footer not found")
 footer = m.group(0)

@@ -1,0 +1,55 @@
+name: Inspect Flatsome footer copyright setting
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - ".github/workflows/footer-copyright-diagnostics.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    env:
+      WP_ADMIN_USERNAME: ${{ secrets.WP_ADMIN_USERNAME }}
+      WP_ADMIN_PASSWORD: ${{ secrets.WP_ADMIN_PASSWORD }}
+    steps:
+      - name: Inspect Customizer footer setting read-only
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os,re,json,ssl,http.cookiejar,urllib.request,urllib.parse,urllib.error,sys,html
+          BASE="https://duongthinh.com"
+          jar=http.cookiejar.CookieJar()
+          op=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar),urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+          def req(path,data=None,method="GET",nonce=None,limit=5000000):
+            h={"User-Agent":"Mozilla/5.0 (FooterCopyrightDiag/1.0)","Accept":"text/html,application/json,*/*"}
+            if nonce:h["X-WP-Nonce"]=nonce
+            if data is not None:h["Content-Type"]="application/x-www-form-urlencoded"
+            r=urllib.request.Request(BASE+path,data=data,headers=h,method=method)
+            try:
+              with op.open(r,timeout=20) as x:return x.status,x.url,x.read(limit).decode("utf-8","replace")
+            except urllib.error.HTTPError as e:return e.code,e.url,e.read(500000).decode("utf-8","replace")
+          req("/wp-login.php")
+          form=urllib.parse.urlencode({"log":os.environ["WP_ADMIN_USERNAME"],"pwd":os.environ["WP_ADMIN_PASSWORD"],"wp-submit":"Log In","redirect_to":BASE+"/wp-admin/","testcookie":"1"}).encode()
+          req("/wp-login.php",form,"POST")
+          if not any(c.name.startswith("wordpress_logged_in_") for c in jar):sys.exit("FAIL login")
+          st,_,nonce=req("/wp-admin/admin-ajax.php?action=rest-nonce"); nonce=nonce.strip()
+          st,_,raw=req("/wp-json/wp/v2/settings?context=edit",nonce=nonce)
+          print("REST_SETTINGS_HTTP",st)
+          if st==200:
+            obj=json.loads(raw)
+            print("REST_FOOTER_KEYS",{k:v for k,v in obj.items() if "footer" in k.lower() or "flatsome" in k.lower()})
+          st,u,body=req("/wp-admin/customize.php?url="+urllib.parse.quote(BASE+"/",safe=""))
+          print("CUSTOMIZER_HTTP",st,u,"LEN",len(body))
+          for needle in ["footer_left_text","Copyright 2026","Design Decor","wpCustomizeSettings","save"]:
+            pos=body.lower().find(needle.lower())
+            print("NEEDLE",needle,"FOUND",pos>=0)
+            if pos>=0:
+              snippet=body[max(0,pos-2500):pos+5000]
+              snippet=re.sub(r"(?i)(nonce|_wpnonce|password)[\"']?\s*[:=]\s*[\"'][^\"']+[\"']",r"\1:'***'",snippet)
+              print("SNIP",needle,snippet[:7500])
+          PY

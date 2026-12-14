@@ -1,0 +1,194 @@
+name: Contact form diagnostic
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/contact-form-diagnostic.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    env:
+      WP_ADMIN_USERNAME: ${{ secrets.WP_ADMIN_USERNAME }}
+      WP_ADMIN_PASSWORD: ${{ secrets.WP_ADMIN_PASSWORD }}
+    steps:
+      - name: Inspect live contact form and WordPress configuration
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, ssl, http.cookiejar, urllib.request, urllib.parse, urllib.error, re, json, html
+
+          BASE="https://duongthinhinterior.vn"
+          USER=os.environ.get("WP_ADMIN_USERNAME","")
+          PASSWORD=os.environ.get("WP_ADMIN_PASSWORD","")
+          jar=http.cookiejar.CookieJar()
+          opener=urllib.request.build_opener(
+              urllib.request.HTTPCookieProcessor(jar),
+              urllib.request.HTTPSHandler(context=ssl.create_default_context()),
+          )
+
+          def req(path, data=None, nonce=None, accept="application/json,text/html,*/*", timeout=15):
+              headers={"User-Agent":"DuongThinhContactDiagnostic/1.0","Accept":accept}
+              if data is not None:
+                  headers["Content-Type"]="application/x-www-form-urlencoded"
+              if nonce:
+                  headers["X-WP-Nonce"]=nonce
+              request=urllib.request.Request(BASE+path,data=data,headers=headers)
+              try:
+                  with opener.open(request,timeout=timeout) as response:
+                      return response.status,response.url,response.read(3000000).decode("utf-8","replace")
+              except urllib.error.HTTPError as exc:
+                  return exc.code,exc.url,exc.read(1000000).decode("utf-8","replace")
+              except Exception as exc:
+                  return 0,"",type(exc).__name__+":"+str(exc)
+
+          def compact(s,n=1200):
+              s=re.sub(r"\s+"," ",s or "").strip()
+              return s[:n]
+
+          print("=== PUBLIC PAGE ===")
+          s,u,public=req("/lien-he-tu-van/")
+          print("PUBLIC_HTTP",s,u,"BYTES",len(public))
+          markers={
+              "contact_form_7": "wpcf7" in public.lower() or "contact-form-7" in public.lower(),
+              "wpforms": "wpforms" in public.lower(),
+              "gravity_forms": "gform_" in public.lower() or "gform_wrapper" in public.lower(),
+              "ninja_forms": "nf-form" in public.lower() or "ninja-forms" in public.lower(),
+              "forminator": "forminator" in public.lower(),
+              "fluent_forms": "fluentform" in public.lower() or "fluent-form" in public.lower(),
+              "elementor_form": "elementor-form" in public.lower(),
+          }
+          print("PUBLIC_MARKERS",json.dumps(markers,ensure_ascii=False))
+          forms=re.findall(r"<form\b[^>]*>",public,re.I)
+          print("FORM_TAG_COUNT",len(forms))
+          for i,f in enumerate(forms[:10],1):
+              print("FORM_TAG",i,compact(f,800))
+          for token in ["wpcf7","wpforms","gform","ninja","forminator","fluentform","ajax-loader"]:
+              pos=public.lower().find(token)
+              if pos>=0:
+                  print("PUBLIC_EXCERPT",token,compact(public[max(0,pos-500):pos+1500],1800))
+
+          print("=== AUTH ===")
+          if not USER or not PASSWORD:
+              raise SystemExit("FAIL missing WordPress credentials")
+          req("/wp-login.php")
+          login=urllib.parse.urlencode({
+              "log":USER,"pwd":PASSWORD,"wp-submit":"Log In",
+              "redirect_to":BASE+"/wp-admin/","testcookie":"1"
+          }).encode()
+          s,u,b=req("/wp-login.php",login)
+          logged=any(c.name.startswith(("wordpress_logged_in_","wordpress_sec_")) for c in jar)
+          print("LOGIN",s,u,"COOKIE",logged)
+          if not logged:
+              raise SystemExit("FAIL login")
+          s,u,n=req("/wp-admin/admin-ajax.php?action=rest-nonce")
+          nonce=n.strip()
+          print("NONCE",s,bool(re.fullmatch(r"[0-9a-f]{8,12}",nonce)))
+          if s!=200 or not re.fullmatch(r"[0-9a-f]{8,12}",nonce):
+              raise SystemExit("FAIL nonce")
+
+          print("=== PAGE SOURCE ===")
+          s,u,b=req("/wp-json/wp/v2/pages?slug=lien-he-tu-van&context=edit",nonce=nonce)
+          print("PAGE_REST",s)
+          if s==200:
+              try:
+                  pages=json.loads(b)
+                  print("PAGE_COUNT",len(pages))
+                  if pages:
+                      p=pages[0]
+                      raw=((p.get("content") or {}).get("raw") or "")
+                      print("PAGE_ID",p.get("id"),"STATUS",p.get("status"),"TEMPLATE",p.get("template"))
+                      print("PAGE_RAW",compact(raw,12000))
+              except Exception as e:
+                  print("PAGE_PARSE_ERROR",type(e).__name__,str(e))
+
+          print("=== ACTIVE PLUGINS ===")
+          s,u,b=req("/wp-json/wp/v2/plugins?status=active&per_page=100",nonce=nonce)
+          print("PLUGINS_REST",s)
+          active=[]
+          if s==200:
+              try:
+                  plugins=json.loads(b)
+                  for p in plugins:
+                      slug=p.get("plugin") or p.get("textdomain") or p.get("name")
+                      active.append(str(slug))
+                      print("PLUGIN",slug,"NAME",p.get("name"),"STATUS",p.get("status"))
+              except Exception as e:
+                  print("PLUGIN_PARSE_ERROR",type(e).__name__,str(e))
+          low=" ".join(active).lower()
+          smtp=[x for x in active if any(k in x.lower() for k in ["smtp","post-smtp","fluent-smtp","wp-mail-smtp"])]
+          storage=[x for x in active if any(k in x.lower() for k in ["flamingo","database-for-contact-form","cfdb","entries"])]
+          print("SMTP_PLUGIN_CANDIDATES",json.dumps(smtp,ensure_ascii=False))
+          print("SUBMISSION_STORAGE_CANDIDATES",json.dumps(storage,ensure_ascii=False))
+
+          print("=== CONTACT FORM 7 API ===")
+          s,u,b=req("/wp-json/contact-form-7/v1/contact-forms",nonce=nonce)
+          print("CF7_LIST_HTTP",s)
+          cf7_ids=[]
+          if s==200:
+              try:
+                  data=json.loads(b)
+                  items=data if isinstance(data,list) else data.get("contact_forms",data.get("data",[])) if isinstance(data,dict) else []
+                  if isinstance(items,list):
+                      for it in items:
+                          if isinstance(it,dict):
+                              fid=it.get("id") or it.get("ID")
+                              title=it.get("title") or it.get("name")
+                              if fid: cf7_ids.append(str(fid))
+                              print("CF7_FORM",fid,title)
+              except Exception as e:
+                  print("CF7_LIST_PARSE_ERROR",type(e).__name__,str(e),compact(b,1500))
+          else:
+              print("CF7_LIST_BODY",compact(b,1000))
+
+          for fid in cf7_ids[:20]:
+              s,u,b=req("/wp-json/contact-form-7/v1/contact-forms/"+urllib.parse.quote(fid),nonce=nonce)
+              print("CF7_DETAIL_HTTP",fid,s)
+              if s==200:
+                  try:
+                      d=json.loads(b)
+                      props=d.get("properties",d) if isinstance(d,dict) else {}
+                      form=props.get("form") if isinstance(props,dict) else None
+                      mail=props.get("mail") if isinstance(props,dict) else None
+                      mail2=props.get("mail_2") if isinstance(props,dict) else None
+                      print("CF7_DETAIL",fid,"TITLE",d.get("title") if isinstance(d,dict) else None)
+                      if form is not None: print("CF7_FORM_TEMPLATE",fid,compact(str(form),5000))
+                      if isinstance(mail,dict):
+                          safe={k:mail.get(k) for k in ["active","recipient","sender","subject","additional_headers","use_html","body"] if k in mail}
+                          print("CF7_MAIL",fid,json.dumps(safe,ensure_ascii=False)[:12000])
+                      if isinstance(mail2,dict):
+                          safe={k:mail2.get(k) for k in ["active","recipient","sender","subject","additional_headers","use_html"] if k in mail2}
+                          print("CF7_MAIL2",fid,json.dumps(safe,ensure_ascii=False)[:4000])
+                  except Exception as e:
+                      print("CF7_DETAIL_PARSE_ERROR",fid,type(e).__name__,str(e),compact(b,1200))
+
+          print("=== ADMIN FORM PAGE MARKERS ===")
+          s,u,b=req("/wp-admin/admin.php?page=wpcf7")
+          print("WPCF7_ADMIN_HTTP",s,"MARKER",("Contact Form 7" in b or "wpcf7" in b.lower()),"BYTES",len(b))
+          if s==200:
+              ids=sorted(set(re.findall(r"(?:post=|post%3D)(\d+)",b)))
+              print("WPCF7_ADMIN_IDS",ids[:50])
+
+          print("=== MAIL SETTINGS SIGNALS ===")
+          # Inspect options pages only for plugin presence/settings markers; do not print secrets.
+          for path,label in [
+              ("/wp-admin/options-general.php?page=wp-mail-smtp","WP_MAIL_SMTP"),
+              ("/wp-admin/admin.php?page=postman","POST_SMTP"),
+              ("/wp-admin/options-general.php?page=easy-wp-smtp","EASY_WP_SMTP"),
+              ("/wp-admin/options-general.php?page=fluent-mail","FLUENT_SMTP"),
+          ]:
+              s,u,b=req(path)
+              marker=(s==200 and "wp-admin" in u and len(b)>5000)
+              print("SMTP_PAGE",label,"HTTP",s,"FINAL",u,"LIKELY_AVAILABLE",marker)
+
+          print("=== VERDICT SIGNALS ===")
+          print("HAS_RENDERED_FORM",len(forms)>0)
+          print("FORM_PLUGIN_MARKERS",json.dumps([k for k,v in markers.items() if v],ensure_ascii=False))
+          print("DONE")
+          PY

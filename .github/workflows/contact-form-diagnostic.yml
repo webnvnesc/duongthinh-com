@@ -1,4 +1,4 @@
-name: Contact form end-to-end mail test
+name: WP Mail SMTP rights audit
 
 on:
   push:
@@ -10,83 +10,80 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  audit:
     runs-on: ubuntu-24.04
-    timeout-minutes: 2
+    timeout-minutes: 3
+    env:
+      WP_ADMIN_USERNAME: ${{ secrets.WP_ADMIN_USERNAME }}
+      WP_ADMIN_PASSWORD: ${{ secrets.WP_ADMIN_PASSWORD }}
     steps:
-      - name: Submit one clearly labeled synthetic lead
+      - name: Check effective WP Mail SMTP permissions and exact menu path
         shell: bash
         run: |
           python3 - <<'PY'
-          import ssl, urllib.request, urllib.error, re, json, uuid
+          import os, ssl, json, re, http.cookiejar, urllib.request, urllib.parse, urllib.error, html
           BASE="https://duongthinhinterior.vn"
-          ctx=ssl.create_default_context()
-
-          def get(path,timeout=15):
-              req=urllib.request.Request(BASE+path,headers={"User-Agent":"DuongThinhE2ETest/1.0"})
-              with urllib.request.urlopen(req,context=ctx,timeout=timeout) as r:
-                  return r.read(3000000).decode("utf-8","replace")
-
-          def post(fields):
-              boundary="----DuongThinhE2E"+uuid.uuid4().hex
-              chunks=[]
-              for k,v in fields:
-                  chunks.append(f"--{boundary}\r\n".encode())
-                  chunks.append(f'Content-Disposition: form-data; name="{k}"\r\n\r\n'.encode())
-                  chunks.append(str(v).encode("utf-8"))
-                  chunks.append(b"\r\n")
-              chunks.append(f"--{boundary}--\r\n".encode())
-              body=b"".join(chunks)
-              req=urllib.request.Request(
-                  BASE+"/wp-json/contact-form-7/v1/contact-forms/388/feedback",
-                  data=body,
-                  method="POST",
-                  headers={
-                      "User-Agent":"DuongThinhE2ETest/1.0",
-                      "Accept":"application/json,*/*",
-                      "Content-Type":f"multipart/form-data; boundary={boundary}"
-                  }
-              )
+          U=os.environ.get("WP_ADMIN_USERNAME","")
+          P=os.environ.get("WP_ADMIN_PASSWORD","")
+          print("CREDENTIALS_PRESENT",bool(U),bool(P),flush=True)
+          if not U or not P: raise SystemExit("Missing credentials")
+          jar=http.cookiejar.CookieJar()
+          opener=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar),urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+          def req(path,data=None,nonce=None,timeout=14):
+              h={"User-Agent":"Mozilla/5.0 (compatible; WPAccessCheck/1.0)","Accept":"text/html,application/json,*/*"}
+              if data is not None: h["Content-Type"]="application/x-www-form-urlencoded"
+              if nonce: h["X-WP-Nonce"]=nonce
               try:
-                  with urllib.request.urlopen(req,context=ctx,timeout=25) as r:
-                      return r.status,r.read(2000000).decode("utf-8","replace")
-              except urllib.error.HTTPError as e:
-                  return e.code,e.read(1000000).decode("utf-8","replace")
-
-          html=get("/lien-he-tu-van/")
-          def val(name,default=""):
-              m=re.search(rf'name="{re.escape(name)}" value="([^"]*)"',html,re.I)
-              return m.group(1) if m else default
-
-          checkbox_values=[]
-          for tag in re.findall(r'<input\b[^>]*name="checkbox-14\[\]"[^>]*>',html,re.I):
-              m=re.search(r'value="([^"]*)"',tag,re.I)
-              if m: checkbox_values.append(m.group(1))
-          choice=checkbox_values[0] if checkbox_values else "Xây Dựng Trọn Gói"
-
-          fields=[
-              ("_wpcf7","388"),
-              ("_wpcf7_version",val("_wpcf7_version","6.2.6")),
-              ("_wpcf7_locale",val("_wpcf7_locale","vi")),
-              ("_wpcf7_unit_tag",val("_wpcf7_unit_tag","wpcf7-f388-p386-o1")),
-              ("_wpcf7_container_post",val("_wpcf7_container_post","386")),
-              ("_wpcf7_posted_data_hash",""),
-              ("your-name","TEST HE THONG - KHONG XU LY"),
-              ("tel-717","0900000000"),
-              ("your-email","qa-test@example.com"),
-              ("your-subject","TEST 100m2"),
-              ("checkbox-14[]",choice),
-              ("your-message","TEST tu ChatGPT ngay 14/12/2026 - vui long KHONG XU LY lead nay."),
-          ]
-          print("CHECKBOX_VALUE",choice)
-          status,body=post(fields)
-          print("HTTP",status)
-          print("BODY",re.sub(r"\s+"," ",body)[:8000])
-          try:
-              d=json.loads(body)
-              print("CF7_STATUS",d.get("status"))
-              print("MESSAGE",d.get("message"))
-              print("INVALID_FIELDS",d.get("invalid_fields"))
-          except Exception as e:
-              print("PARSE_ERROR",type(e).__name__,str(e))
+                  with opener.open(urllib.request.Request(BASE+path,data=data,headers=h),timeout=timeout) as r:
+                      return r.status,r.url,r.read(1500000).decode("utf8","replace")
+              except urllib.error.HTTPError as e: return e.code,e.url,e.read(800000).decode("utf8","replace")
+              except Exception as e: return 0,"",type(e).__name__+":"+str(e)
+          def brief(t):
+              t=re.sub("<[^>]+>"," ",t)
+              return html.unescape(re.sub(r"\\s+"," ",t)).strip()[:150]
+          s,url,b=req("/wp-login.php")
+          post=urllib.parse.urlencode({"log":U,"pwd":P,"wp-submit":"Log In","redirect_to":BASE+"/wp-admin/","testcookie":"1"}).encode()
+          s,url,b=req("/wp-login.php",data=post)
+          auth=any(c.name.startswith(("wordpress_logged_in_","wordpress_sec_")) for c in jar)
+          print("AUTH",s,"COOKIE",auth,"FINAL_PATH",urllib.parse.urlparse(url).path,flush=True)
+          if not auth: raise SystemExit("AUTH_FAILED")
+          s,url,b=req("/wp-admin/admin-ajax.php?action=rest-nonce")
+          nonce=b.strip()
+          valid=bool(re.fullmatch(r"[0-9a-f]{8,12}",nonce))
+          print("NONCE",s,valid,flush=True)
+          if valid:
+              for path in ["/wp-json/wp/v2/users/me?context=edit", "/wp-json/wp/v2/settings?context=edit"]:
+                  s,url,b=req(path,nonce=nonce)
+                  print("API",path,"HTTP",s)
+                  try:
+                      d=json.loads(b)
+                      if "users/me" in path:
+                          keys=["manage_options","manage_network_options","activate_plugins","edit_users","promote_users","list_users","edit_plugins","install_plugins","edit_theme_options"]
+                          caps=d.get("capabilities") or {}
+                          print("IDENTITY",{"id":d.get("id"),"roles":d.get("roles"),"is_super_admin":d.get("is_super_admin"),"caps":{k:caps.get(k) for k in keys}},flush=True)
+                      else: print("SETTINGS_API_KEYS",list(d.keys())[:25] if isinstance(d,dict) else type(d).__name__,flush=True)
+                  except Exception: print("API_ERROR_MARKERS",brief(b[:600]),flush=True)
+          s,url,home=req("/wp-admin/")
+          print("DASHBOARD",s,urllib.parse.urlparse(url).path,"BYTES",len(home),flush=True)
+          urls=sorted(set(html.unescape(x).replace("&amp;","&") for x in re.findall(r'(?:href|action)=[\\"\x27]([^\\"\x27]+)',home,re.I) if "wp-mail-smtp" in x.lower()))
+          print("SMTP_MENU_LINKS",urls[:30],flush=True)
+          for path in [
+              "/wp-admin/admin.php?page=wp-mail-smtp",
+              "/wp-admin/admin.php?page=wp-mail-smtp-settings",
+              "/wp-admin/admin.php?page=wp-mail-smtp-tools",
+              "/wp-admin/options-general.php?page=wp-mail-smtp",
+              "/wp-admin/plugins.php",
+              "/wp-admin/options-general.php",
+              "/wp-admin/users.php",
+              "/wp-admin/admin.php?page=aam",
+          ]:
+              s,url,b=req(path)
+              title=re.findall(r"<title[^>]*>(.*?)</title>",b,re.I|re.S)
+              t=brief(title[0]) if title else None
+              iswp="wp-mail-smtp" in b.lower()
+              denied=any(x in b.lower() for x in ["sorry, you are not allowed","you do not have sufficient permissions","bạn không có quyền","không được phép truy cập","403 forbidden"])
+              print("ADMIN_PROBE",path,"HTTP",s,"FINAL",urllib.parse.urlparse(url).path,"TITLE",t,"MAIL_SMTP_MARKER",iswp,"DENIAL_MARKER",denied,"BYTES",len(b),flush=True)
+              if s in (401,403):
+                  print("DENIAL_BODY_EXCERPT",brief(b[:500]),flush=True)
+          print("DONE",flush=True)
           PY

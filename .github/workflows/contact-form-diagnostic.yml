@@ -1,134 +1,92 @@
-name: Contact form diagnostic
+name: Contact form end-to-end mail test
 
 on:
   push:
-    branches: [main]
+    branches: [diagnostic-contact-mail-20261214]
     paths:
       - ".github/workflows/contact-form-diagnostic.yml"
-  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  diagnose:
+  test:
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
-      - name: Probe public Contact Form 7 processing without sending mail
+      - name: Submit one clearly labeled synthetic lead
         shell: bash
         run: |
           python3 - <<'PY'
-          import ssl, urllib.request, urllib.parse, urllib.error, re, json, uuid
-
+          import ssl, urllib.request, urllib.error, re, json, uuid
           BASE="https://duongthinhinterior.vn"
-          PAGE="/lien-he-tu-van/"
           ctx=ssl.create_default_context()
 
-          def get(path, timeout=15):
-              req=urllib.request.Request(BASE+path,headers={"User-Agent":"DuongThinhContactProbe/1.0","Accept":"application/json,text/html,*/*"})
-              try:
-                  with urllib.request.urlopen(req,context=ctx,timeout=timeout) as r:
-                      return r.status,r.url,r.read(3000000).decode("utf-8","replace")
-              except urllib.error.HTTPError as e:
-                  return e.code,e.url,e.read(1000000).decode("utf-8","replace")
-              except Exception as e:
-                  return 0,"",type(e).__name__+":"+str(e)
+          def get(path,timeout=15):
+              req=urllib.request.Request(BASE+path,headers={"User-Agent":"DuongThinhE2ETest/1.0"})
+              with urllib.request.urlopen(req,context=ctx,timeout=timeout) as r:
+                  return r.read(3000000).decode("utf-8","replace")
 
-          def post_multipart(path, fields, timeout=20):
-              boundary="----DuongThinhProbe"+uuid.uuid4().hex
+          def post(fields):
+              boundary="----DuongThinhE2E"+uuid.uuid4().hex
               chunks=[]
-              for k,v in fields.items():
+              for k,v in fields:
                   chunks.append(f"--{boundary}\r\n".encode())
                   chunks.append(f'Content-Disposition: form-data; name="{k}"\r\n\r\n'.encode())
                   chunks.append(str(v).encode("utf-8"))
                   chunks.append(b"\r\n")
               chunks.append(f"--{boundary}--\r\n".encode())
               body=b"".join(chunks)
-              headers={
-                  "User-Agent":"DuongThinhContactProbe/1.0",
-                  "Accept":"application/json,*/*",
-                  "Content-Type":f"multipart/form-data; boundary={boundary}",
-              }
-              req=urllib.request.Request(BASE+path,data=body,headers=headers,method="POST")
+              req=urllib.request.Request(
+                  BASE+"/wp-json/contact-form-7/v1/contact-forms/388/feedback",
+                  data=body,
+                  method="POST",
+                  headers={
+                      "User-Agent":"DuongThinhE2ETest/1.0",
+                      "Accept":"application/json,*/*",
+                      "Content-Type":f"multipart/form-data; boundary={boundary}"
+                  }
+              )
               try:
-                  with urllib.request.urlopen(req,context=ctx,timeout=timeout) as r:
-                      return r.status,r.url,r.read(2000000).decode("utf-8","replace")
+                  with urllib.request.urlopen(req,context=ctx,timeout=25) as r:
+                      return r.status,r.read(2000000).decode("utf-8","replace")
               except urllib.error.HTTPError as e:
-                  return e.code,e.url,e.read(1000000).decode("utf-8","replace")
-              except Exception as e:
-                  return 0,"",type(e).__name__+":"+str(e)
+                  return e.code,e.read(1000000).decode("utf-8","replace")
 
-          def compact(s,n=2000):
-              return re.sub(r"\s+"," ",s or "").strip()[:n]
+          html=get("/lien-he-tu-van/")
+          def val(name,default=""):
+              m=re.search(rf'name="{re.escape(name)}" value="([^"]*)"',html,re.I)
+              return m.group(1) if m else default
 
-          print("=== PUBLIC FORM ===")
-          s,u,html=get(PAGE)
-          print("PAGE_HTTP",s,u,"BYTES",len(html))
-          m=re.search(r'<div class="wpcf7[^"]*" id="wpcf7-f(\d+)-p(\d+)-o\d+"[^>]*data-wpcf7-id="(\d+)"',html,re.I)
-          print("CF7_WRAPPER_MATCH",bool(m),m.groups() if m else None)
-          version=re.search(r'name="_wpcf7_version" value="([^"]+)"',html,re.I)
-          locale=re.search(r'name="_wpcf7_locale" value="([^"]+)"',html,re.I)
-          unit=re.search(r'name="_wpcf7_unit_tag" value="([^"]+)"',html,re.I)
-          container=re.search(r'name="_wpcf7_container_post" value="([^"]+)"',html,re.I)
-          form_id=(m.group(1) if m else "388")
-          print("FORM_ID",form_id,"VERSION",version.group(1) if version else None,"LOCALE",locale.group(1) if locale else None,"UNIT",unit.group(1) if unit else None,"CONTAINER",container.group(1) if container else None)
-          field_tags=re.findall(r'<(?:input|textarea|select)\b[^>]*name="([^"]+)"[^>]*>',html,re.I)
-          required=[]
-          for tag in re.findall(r'<(?:input|textarea|select)\b[^>]*>',html,re.I):
-              nm=re.search(r'name="([^"]+)"',tag,re.I)
-              if nm and "wpcf7-validates-as-required" in tag:
-                  required.append(nm.group(1))
-          print("FIELD_NAMES",field_tags)
-          print("REQUIRED_FIELDS",required)
-          submit=re.findall(r'<input\b[^>]*type="submit"[^>]*>',html,re.I)
-          print("SUBMIT_TAGS",[compact(x,700) for x in submit])
-          action=re.search(r'<form\b[^>]*class="wpcf7-form[^"]*"[^>]*>',html,re.I)
-          print("FORM_TAG",compact(action.group(0),1200) if action else None)
+          checkbox_values=[]
+          for tag in re.findall(r'<input\b[^>]*name="checkbox-14\[\]"[^>]*>',html,re.I):
+              m=re.search(r'value="([^"]*)"',tag,re.I)
+              if m: checkbox_values.append(m.group(1))
+          choice=checkbox_values[0] if checkbox_values else "Xây Dựng Trọn Gói"
 
-          print("=== REST DISCOVERY ===")
-          s,u,root=get("/wp-json/")
-          print("REST_ROOT_HTTP",s)
-          if s==200:
-              try:
-                  data=json.loads(root)
-                  namespaces=data.get("namespaces",[])
-                  print("CONTACT_NAMESPACES",[x for x in namespaces if "contact" in x.lower() or "wpcf7" in x.lower()])
-                  print("SMTP_NAMESPACES",[x for x in namespaces if "smtp" in x.lower() or "mail" in x.lower()])
-                  routes=data.get("routes",{})
-                  cf7routes=[k for k in routes if "contact-form-7" in k]
-                  print("CF7_ROUTES",cf7routes[:50])
-              except Exception as e:
-                  print("REST_PARSE_ERROR",type(e).__name__,str(e))
-
-          print("=== PUBLIC CF7 ENDPOINTS ===")
-          for path in [
-              f"/wp-json/contact-form-7/v1/contact-forms/{form_id}",
-              f"/wp-json/contact-form-7/v1/contact-forms/{form_id}/refill",
-          ]:
-              s,u,b=get(path)
-              print("GET",path,"HTTP",s,"BODY",compact(b,2500))
-
-          print("=== SAFE VALIDATION PROBE (NO MAIL) ===")
-          fields={
-              "_wpcf7":form_id,
-              "_wpcf7_version":version.group(1) if version else "6.2.6",
-              "_wpcf7_locale":locale.group(1) if locale else "vi",
-              "_wpcf7_unit_tag":unit.group(1) if unit else f"wpcf7-f{form_id}-p386-o1",
-              "_wpcf7_container_post":container.group(1) if container else "386",
-              "_wpcf7_posted_data_hash":"",
-              # Deliberately leave required fields empty so CF7 validates but must not send mail.
-          }
-          s,u,b=post_multipart(f"/wp-json/contact-form-7/v1/contact-forms/{form_id}/feedback",fields)
-          print("FEEDBACK_HTTP",s,u)
-          print("FEEDBACK_BODY",compact(b,8000))
+          fields=[
+              ("_wpcf7","388"),
+              ("_wpcf7_version",val("_wpcf7_version","6.2.6")),
+              ("_wpcf7_locale",val("_wpcf7_locale","vi")),
+              ("_wpcf7_unit_tag",val("_wpcf7_unit_tag","wpcf7-f388-p386-o1")),
+              ("_wpcf7_container_post",val("_wpcf7_container_post","386")),
+              ("_wpcf7_posted_data_hash",""),
+              ("your-name","TEST HE THONG - KHONG XU LY"),
+              ("tel-717","0900000000"),
+              ("your-email","qa-test@example.com"),
+              ("your-subject","TEST 100m2"),
+              ("checkbox-14[]",choice),
+              ("your-message","TEST tu ChatGPT ngay 14/12/2026 - vui long KHONG XU LY lead nay."),
+          ]
+          print("CHECKBOX_VALUE",choice)
+          status,body=post(fields)
+          print("HTTP",status)
+          print("BODY",re.sub(r"\s+"," ",body)[:8000])
           try:
-              d=json.loads(b)
-              print("FEEDBACK_STATUS",d.get("status"))
-              print("INVALID_FIELDS_COUNT",len(d.get("invalid_fields") or []))
+              d=json.loads(body)
+              print("CF7_STATUS",d.get("status"))
               print("MESSAGE",d.get("message"))
+              print("INVALID_FIELDS",d.get("invalid_fields"))
           except Exception as e:
-              print("FEEDBACK_PARSE_ERROR",type(e).__name__,str(e))
-
-          print("DONE")
+              print("PARSE_ERROR",type(e).__name__,str(e))
           PY

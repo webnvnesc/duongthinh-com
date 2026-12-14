@@ -1,0 +1,52 @@
+name: Verify WordPress FTPS for SMTP permission repair
+on:
+  push:
+    branches: [master]
+    paths:
+      - ".github/workflows/audit-mail-smtp-ftps.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    env:
+      FTP_SERVER: ${{ secrets.FTP_SERVER }}
+      FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
+      FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+    steps:
+      - name: Inspect available WordPress paths read-only
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os,ftplib,ssl
+          from urllib.parse import urlsplit
+          print("FTP_SECRETS_PRESENT",all(os.getenv(x) for x in ("FTP_SERVER","FTP_USERNAME","FTP_PASSWORD")),flush=True)
+          h=os.environ.get("FTP_SERVER","")
+          if not h:raise SystemExit("MISSING_FTP_SERVER")
+          parsed=urlsplit(h if "://" in h else "//"+h)
+          ft=ftplib.FTP_TLS()
+          ft.connect(parsed.hostname,parsed.port or 21,timeout=18)
+          ft.auth();ft.login(os.environ["FTP_USERNAME"],os.environ["FTP_PASSWORD"]);ft.prot_p()
+          print("FTPS_LOGIN_PASS",flush=True)
+          bases=["/domains/duongthinh.com/public_html","/domains/duongthinhinterior.vn/public_html","/domains/duongthinhio.thegioihosting.io.vn/public_html"]
+          for base in bases:
+              try:
+                  ft.cwd(base)
+                  entries={p.rstrip("/").split("/")[-1] for p in ft.nlst()}
+                  print("ROOT",base,"WP",{"wp-admin","wp-content","wp-includes"}.issubset(entries),flush=True)
+              except ftplib.all_errors as e:
+                  print("ROOT",base,"UNAVAILABLE",type(e).__name__,flush=True)
+                  continue
+              for sub in ["wp-content/plugins","wp-content/mu-plugins"]:
+                  try:
+                      ft.cwd(base+"/"+sub)
+                      names={p.rstrip("/").split("/")[-1] for p in ft.nlst()}
+                      selected=sorted(x for x in names if any(q in x.lower() for q in ("smtp","access","aam","duongthinh")))
+                      print("PLUGIN_DIR",base,sub,"NAMES",selected[:35],flush=True)
+                  except ftplib.all_errors as e:
+                      print("PLUGIN_DIR",base,sub,"UNAVAILABLE",type(e).__name__,flush=True)
+          ft.quit()
+          print("DONE")
+          PY
